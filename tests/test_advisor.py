@@ -44,6 +44,26 @@ class AnalysisTests(unittest.TestCase):
         b = analyze(generate_rows(seed=7)).to_dict()
         self.assertEqual(a, b)
 
+    def test_exited_processes_marked_and_hidden(self):
+        rows = generate_rows()
+        last = max(r["ts"] for r in rows)
+        # make sensor_daemon stop 10 minutes early
+        rows = [r for r in rows if not (r["name"] == "sensor_daemon" and r["ts"] > last - 600)]
+        rep = analyze(rows)
+        entry = next(p for p in rep.summary["process_table"] if p["name"] == "sensor_daemon")
+        self.assertFalse(entry["active"])
+        from memadvisor.analysis import format_report
+        text = format_report(rep)
+        self.assertNotIn("sensor_daemon", text.split("Findings:")[0])
+        self.assertIn("exited during the run", text)
+
+    def test_no_limit_info_is_one_short_line(self):
+        rep = analyze(generate_rows())
+        info = [f for f in rep.findings if f.kind == "no_memory_limit" and f.severity == "info"]
+        for f in info:
+            self.assertEqual(f.process, "system")
+            self.assertLess(len(f.detail), 300)
+
     def test_too_few_samples_no_crash(self):
         rows = generate_rows(duration_s=20)
         analyze(rows)

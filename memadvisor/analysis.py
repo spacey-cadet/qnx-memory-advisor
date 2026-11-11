@@ -239,7 +239,7 @@ def is_leak(stats: Optional[Dict], cfg: Thresholds) -> bool:
 
 def detect_leak(p: Proc, stats: Dict, cfg: Thresholds) -> Finding:
     inference = re.search(cfg.inference_regex, p.name, re.I) is not None
-    what = "heap use" if stats["key"] == "heap_used_kb" else "resident memory"
+    what = "heap use" if stats["key"] == "heap_used_kb" else "memory use"
     detail = (
         f"{what.capitalize()} rose from {fmt_kb(stats['start_kb'])} to "
         f"{fmt_kb(stats['end_kb'])} over {stats['window_min']:.0f} min, about "
@@ -266,10 +266,11 @@ def detect_leak(p: Proc, stats: Dict, cfg: Thresholds) -> Finding:
     else:
         title = "Memory leak suspected"
         rec = (
-            "Find the allocation that is never freed: run the process under a malloc "
-            "debugging or leak-detection tool for QNX (see the SDP 8.0 docs for the exact "
-            "tool) and compare live allocations over time. To contain it meanwhile, set a "
-            "memory limit and have a supervisor restart the service when it is reached."
+            "Find the allocation that is never freed: run the process under a leak "
+            "detector and compare live allocations over time (SDP 8.0 ships a Valgrind "
+            "package for the target; check the SDP docs for other malloc debugging "
+            "options). To contain it meanwhile, set a memory limit and have a supervisor "
+            "restart the service when it is reached."
         )
         kind = "leak"
     return Finding(
@@ -377,7 +378,7 @@ def detect_spikes(p: Proc, cfg: Thresholds) -> Optional[Finding]:
         "spikes",
         p.name,
         "Short memory spikes",
-        f"Resident memory normally sits near {fmt_kb(median)} but jumps to {fmt_kb(peak)} "
+        f"Memory normally sits near {fmt_kb(median)} but jumps to {fmt_kb(peak)} "
         f"in {above} of {len(ys)} samples ({100 * frac:.0f}% of the time).",
         "Allocate the burst buffer once at startup (or use a fixed-size pool) so the peak is "
         "reserved up front instead of surprising the system at runtime, size any memory "
@@ -418,14 +419,19 @@ def detect_no_limit(procs: List[Proc], leaking: Dict[str, Dict], cfg: Thresholds
         else:
             quiet.append(p.name)
     if quiet:
+        counts: Dict[str, int] = {}
+        for n in quiet:
+            counts[n] = counts.get(n, 0) + 1
+        shown = [f"{n} x{c}" if c > 1 else n for n, c in sorted(counts.items())]
+        names = ", ".join(shown[:6]) + (f", and {len(shown) - 6} more" if len(shown) > 6 else "")
         out.append(
             Finding(
                 "info",
                 "no_memory_limit",
-                ", ".join(quiet),
+                "system",
                 "Processes without a memory limit",
-                f"{len(quiet)} process(es) have no limit configured, which is fine while "
-                "they are healthy.",
+                f"{len(quiet)} process(es) have no limit configured ({names}), which is fine "
+                "while they are healthy.",
                 "Consider limits for services that are not safety-critical, so one bug cannot "
                 "exhaust memory for everything else.",
                 {"processes": quiet},
@@ -519,6 +525,7 @@ def analyze(rows: List[Dict], cfg: Optional[Thresholds] = None) -> Report:
     findings: List[Finding] = []
     leaking: Dict[str, Dict] = {}
     proc_summaries = []
+    last_ts = max((r["ts"] for r in rows), default=0.0)
 
     for p in procs:
         stats = growth_stats(p, cfg)
@@ -542,6 +549,7 @@ def analyze(rows: List[Dict], cfg: Optional[Thresholds] = None) -> Report:
                 "trend_kb_per_min": round(stats["slope_kb_min"], 1) if stats else None,
                 "limit_kb": p.last.get("limit_kb"),
                 "leak": leak,
+                "active": p.last["ts"] >= last_ts,  # still running at the last sample
             }
         )
 
@@ -584,13 +592,21 @@ def format_report(report: Report, color: bool = False) -> str:
         )
     lines += ["", "Processes", "-" * 9]
     lines.append(f"{'name':<18}{'pid':>6}{'memory':>12}{'trend':>14}{'limit':>12}")
+    exited = 0
     for r in s["process_table"]:
+        if not r.get("active", True) and not r["leak"]:
+            exited += 1
+            continue
         trend = "n/a" if r["trend_kb_per_min"] is None else f"{fmt_kb(r['trend_kb_per_min'])}/min"
         limit = "none" if r["limit_kb"] is None else fmt_kb(r["limit_kb"])
         flag = "  <- leak" if r["leak"] else ""
+        if not r.get("active", True):
+            flag += "  (exited)"
         lines.append(
             f"{r['name']:<18}{r['pid']:>6}{fmt_kb(r['rss_kb']):>12}{trend:>14}{limit:>12}{flag}"
         )
+    if exited:
+        lines.append(f"({exited} process(es) that exited during the run are not listed)")
     counts = {k: sum(1 for f in report.findings if f.severity == k) for k in SEVERITY_ORDER}
     lines += [
         "",

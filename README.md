@@ -20,7 +20,7 @@ Build on the Ubuntu host with the SDP environment loaded:
 
 ```
 source ~/qnx800/qnxsdp-env.sh
-qcc -Vgcc_ntox86_64 -Wall -O2 -o memagent agent/memagent.c
+qcc -Vgcc_ntox86_64 -Wall -O2 -o memagent agent/memagent.c -lsocket
 scp memagent root@<VM IP>:/tmp/
 ```
 

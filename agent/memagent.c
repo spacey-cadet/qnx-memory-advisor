@@ -22,7 +22,8 @@
  * the process and what a leak grows.
  *
  * Build (on the Ubuntu host, after `source ~/qnx800/qnxsdp-env.sh`):
- *   qcc -Vgcc_ntox86_64 -Wall -O2 -o memagent memagent.c
+ *   qcc -Vgcc_ntox86_64 -Wall -O2 -o memagent memagent.c -lsocket
+ * (-lsocket is required on QNX for socket(), connect() and inet_pton())
  *
  * Usage:
  *   memagent [-i seconds] [-n samples] -          JSON lines to stdout
