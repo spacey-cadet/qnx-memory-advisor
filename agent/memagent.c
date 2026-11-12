@@ -1,5 +1,5 @@
 /*
- * memagent.c - memory sampler for the QNX Edge-AI Memory Advisor.
+ * memagent.c - memory sampler for plumbedge, the edge-AI runtime health advisor.
  * Runs on QNX 8.0 (tested target: x86_64 in QEMU).
  *
  * Every <interval> seconds it emits one JSON line per process:

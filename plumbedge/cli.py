@@ -1,4 +1,4 @@
-"""Command line interface:  python -m memadvisor <command> ..."""
+"""Command line interface:  python -m plumbedge <command> ..."""
 
 from __future__ import annotations
 
@@ -9,8 +9,16 @@ import sys
 from typing import List, Optional
 
 from . import __version__
-from .analysis import SEVERITY_ORDER, Thresholds, analyze, format_report, group_by_process, load_samples
-from .generator import generate_rows, write_jsonl
+from .profiles import profile_names
+from .analysis import SEVERITY_ORDER, explain_forecast, Thresholds, analyze, format_report, group_by_process, load_samples
+from .generator import (
+    LLM_SCENARIOS,
+    VISION_SCENARIOS,
+    generate_llm_rows,
+    generate_rows,
+    generate_vision_rows,
+    write_jsonl,
+)
 from .modelfit import (
     BOARDS,
     MODELS,
@@ -24,7 +32,14 @@ from .modelfit import (
 
 
 def _cmd_generate(args) -> int:
-    rows = generate_rows(args.duration, args.interval, args.seed, args.sys_total_mb)
+    if args.scenario == "memory":
+        rows = generate_rows(args.duration or 1800, args.interval, args.seed, args.sys_total_mb)
+    elif args.scenario.startswith("llm-"):
+        rows = generate_llm_rows(args.scenario[len("llm-"):], args.duration or 600, args.seed)
+    else:
+        rows = generate_vision_rows(
+            args.scenario[len("vision-"):], args.duration or 120, args.fps, args.seed
+        )
     if args.out == "-":
         write_jsonl(rows, sys.stdout)
     else:
@@ -48,14 +63,30 @@ def _pick_model(args) -> Optional[Model]:
 
 
 def _cmd_analyze(args) -> int:
-    rows, bad = load_samples(args.file)
+    rows, bad = [], 0
+    for path in args.file:
+        r, b = load_samples(path)
+        rows += r
+        bad += b
     if not rows:
         print("no valid samples found", file=sys.stderr)
         return 2
     if bad:
         print(f"warning: skipped {bad} malformed lines", file=sys.stderr)
     cfg = Thresholds()
-    report = analyze(rows, cfg)
+    llm_profile = None
+    if args.ttft_budget_ms is not None or args.min_tps is not None:
+        import dataclasses
+
+        from .profiles import LLM
+
+        changes = {}
+        if args.ttft_budget_ms is not None:
+            changes["ttft_budget_ms"] = args.ttft_budget_ms
+        if args.min_tps is not None:
+            changes["min_tps"] = args.min_tps
+        llm_profile = dataclasses.replace(LLM, **changes)
+    report = analyze(rows, cfg, args.profile, llm_profile=llm_profile)
     if args.json:
         print(json.dumps(report.to_dict(), indent=2))
     else:
@@ -66,8 +97,9 @@ def _cmd_analyze(args) -> int:
         if model is None:
             print(f"unknown model '{args.model}'", file=sys.stderr)
             return 2
+        mem_rows = [r for r in rows if r.get("type") not in ("frame", "request")]
         regex = re.compile(args.infer_name or cfg.inference_regex, re.I)
-        infer = [p for p in group_by_process(rows) if regex.search(p.name)]
+        infer = [p for p in group_by_process(mem_rows) if regex.search(p.name)]
         s = report.summary
         if not infer or not s["sys_total_kb"]:
             print("\n(no inference process or system totals found; skipping model fit)")
@@ -82,6 +114,10 @@ def _cmd_analyze(args) -> int:
                 ),
                 end="",
             )
+
+    if args.explain_forecast:
+        print()
+        print(explain_forecast(rows, cfg), end="")
 
     if args.fail_on:
         worst = min((SEVERITY_ORDER[f.severity] for f in report.findings), default=99)
@@ -175,22 +211,35 @@ def _cmd_boards(_args) -> int:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(prog="memadvisor", description="QNX Edge-AI Memory Advisor")
+    p = argparse.ArgumentParser(prog="plumbedge", description="plumbedge: edge-AI runtime health advisor for QNX")
     p.add_argument("--version", action="version", version=__version__)
     sub = p.add_subparsers(dest="command", required=True)
 
     g = sub.add_parser("generate", help="write fake memory samples (no QNX needed)")
     g.add_argument("--out", default="samples.jsonl", help="output file, or - for stdout")
-    g.add_argument("--duration", type=float, default=1800, help="seconds (default 1800)")
+    g.add_argument("--scenario", default="memory",
+                   choices=["memory"] + [f"vision-{n}" for n in VISION_SCENARIOS]
+                   + [f"llm-{n}" for n in LLM_SCENARIOS],
+                   help="what to fake: the 7-process memory run, a camera pipeline or an LLM "
+                        "server (default memory)")
+    g.add_argument("--fps", type=float, default=30, help="frame rate for vision scenarios")
+    g.add_argument("--duration", type=float, default=None,
+                   help="seconds (default 1800 for memory, 120 for vision, 600 for llm)")
     g.add_argument("--interval", type=float, default=5, help="seconds between samples")
     g.add_argument("--seed", type=int, default=42)
     g.add_argument("--sys-total-mb", type=int, default=2048)
     g.set_defaults(func=_cmd_generate)
 
-    a = sub.add_parser("analyze", help="analyze a JSON-lines sample file (or - for stdin)")
-    a.add_argument("file")
+    a = sub.add_parser("analyze", help="analyze JSON-lines files with memory and/or latency data (- for stdin)")
+    a.add_argument("file", nargs="+", help="one or more files; memory and frame rows may be mixed")
+    a.add_argument("--profile", choices=("auto",) + profile_names(), default="auto",
+                   help="workload profile (default auto: frame rows use vision, request rows use llm)")
+    a.add_argument("--ttft-budget-ms", type=float, help="llm profile: time-to-first-token budget (default 2000)")
+    a.add_argument("--min-tps", type=float, help="llm profile: minimum decode speed in tokens/s (default 8)")
     a.add_argument("--json", action="store_true", help="machine-readable output")
     a.add_argument("--no-color", action="store_true")
+    a.add_argument("--explain-forecast", action="store_true",
+                   help="print why the memory-exhaustion forecast did or did not appear")
     a.add_argument("--fail-on", choices=["critical", "warning"], help="exit 1 if a finding this severe exists (for CI)")
     a.add_argument("--model", help="also run the model-fit advisor for this preset")
     a.add_argument("--ctx", type=int, default=2048, help="context length for --model")

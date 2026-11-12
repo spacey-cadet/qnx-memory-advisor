@@ -1,8 +1,8 @@
 import unittest
 
-from memadvisor.analysis import analyze
-from memadvisor.generator import generate_rows
-from memadvisor.modelfit import BOARDS, MODELS, VISION_MODELS, advise, advise_vision, estimate_vision
+from plumbedge.analysis import analyze
+from plumbedge.generator import generate_rows
+from plumbedge.modelfit import BOARDS, MODELS, VISION_MODELS, advise, advise_vision, estimate_vision
 
 
 def kinds(report, process):
@@ -52,7 +52,7 @@ class AnalysisTests(unittest.TestCase):
         rep = analyze(rows)
         entry = next(p for p in rep.summary["process_table"] if p["name"] == "sensor_daemon")
         self.assertFalse(entry["active"])
-        from memadvisor.analysis import format_report
+        from plumbedge.analysis import format_report
         text = format_report(rep)
         self.assertNotIn("sensor_daemon", text.split("Findings:")[0])
         self.assertIn("exited during the run", text)

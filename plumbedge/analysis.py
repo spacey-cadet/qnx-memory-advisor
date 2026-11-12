@@ -68,8 +68,44 @@ def linreg(xs: List[float], ys: List[float]) -> Tuple[float, float, float]:
     return slope, intercept, r2
 
 
+def _parse_frame(d: Dict) -> Dict:
+    """Validate a latency row ("type":"frame"). Raises ValueError/KeyError/TypeError."""
+    d["ts"] = float(d["ts"])
+    d["pid"] = int(d["pid"])
+    d["name"] = str(d["name"])
+    d["total_ms"] = float(d["total_ms"])
+    d["deadline_ms"] = float(d["deadline_ms"])
+    d["late_ms"] = float(d.get("late_ms") or 0.0)
+    d["dropped"] = int(d.get("dropped") or 0)
+    d["cpu_ms"] = None if d.get("cpu_ms") is None else float(d["cpu_ms"])
+    stages = d.get("stages") or {}
+    if not isinstance(stages, dict):
+        raise TypeError("stages must be an object")
+    d["stages"] = {str(k): float(v) for k, v in stages.items()}
+    return d
+
+
+def _parse_request(d: Dict) -> Dict:
+    """Validate an LLM request row ("type":"request"). Raises on bad input."""
+    d["ts"] = float(d["ts"])
+    d["pid"] = int(d["pid"])
+    d["name"] = str(d["name"])
+    d["ttft_ms"] = float(d["ttft_ms"])
+    d["prompt_tokens"] = int(d["prompt_tokens"])
+    d["output_tokens"] = int(d.get("output_tokens") or 0)
+    d["total_ms"] = float(d.get("total_ms") or 0.0)
+    d["tps"] = None if d.get("tps") is None else float(d["tps"])
+    d["kv_kb"] = None if not d.get("kv_kb") else float(d["kv_kb"])
+    return d
+
+
 def load_samples(path: str) -> Tuple[List[Dict], int]:
-    """Read JSON lines from a file (or '-' for stdin). Returns (rows, bad_lines)."""
+    """Read JSON lines from a file (or '-' for stdin). Returns (rows, bad_lines).
+
+    Memory rows need ts, pid, name and rss_kb. Latency rows have "type":"frame"
+    (latency.py) and LLM rows "type":"request" (llm.py). All kinds can be mixed
+    in one file; analyze() splits them.
+    """
     handle = sys.stdin if path == "-" else open(path, "r", encoding="utf-8")
     rows: List[Dict] = []
     bad = 0
@@ -80,12 +116,18 @@ def load_samples(path: str) -> Tuple[List[Dict], int]:
                 continue
             try:
                 d = json.loads(line)
+                if d.get("type") == "frame":
+                    rows.append(_parse_frame(d))
+                    continue
+                if d.get("type") == "request":
+                    rows.append(_parse_request(d))
+                    continue
                 d["ts"] = float(d["ts"])
                 d["pid"] = int(d["pid"])
                 d["name"] = str(d["name"])
                 d["rss_kb"] = float(d["rss_kb"])
                 rows.append(d)
-            except (ValueError, KeyError, TypeError):
+            except (ValueError, KeyError, TypeError, AttributeError):
                 bad += 1
     finally:
         if handle is not sys.stdin:
@@ -440,6 +482,102 @@ def detect_no_limit(procs: List[Proc], leaking: Dict[str, Dict], cfg: Thresholds
     return out
 
 
+def _free_series(procs: List[Proc]) -> Tuple[List[float], List[float], float]:
+    by_ts: Dict[float, Tuple[float, float]] = {}
+    for p in procs:
+        for r in p.rows:
+            if r.get("sys_free_kb") is not None and r.get("sys_total_kb"):
+                by_ts[r["ts"]] = (float(r["sys_free_kb"]), float(r["sys_total_kb"]))
+    ts_sorted = sorted(by_ts)
+    if not ts_sorted:
+        return [], [], 0.0
+    return [t / 60.0 for t in ts_sorted], [by_ts[t][0] for t in ts_sorted], by_ts[ts_sorted[-1]][1]
+
+
+FORECAST_WINDOWS = (0.7, 0.4, 0.2)  # share of the run, newest samples; widest first
+
+
+def forecast_fit(xs: List[float], free: List[float], cfg: Thresholds) -> Optional[Dict]:
+    """Fit the whole tail and shorter recent windows, so a leak that started
+    late is measured over the part where it is actually leaking. Of the windows
+    that qualify, the best straight-line fit wins; on a near tie the widest.
+    If none qualifies, the widest window is returned with the reason."""
+    first_try = None
+    good: List[Dict] = []
+    for frac in FORECAST_WINDOWS:
+        tx, ty = _tail(xs, free, frac)
+        info = {"frac": frac, "points": len(tx), "ok": False, "reason": ""}
+        if len(tx) < 4:
+            info["reason"] = f"only {len(tx)} samples in this window (need 4)"
+        elif tx[-1] - tx[0] < cfg.min_window_min:
+            info["window_min"] = tx[-1] - tx[0]
+            info["reason"] = (
+                f"window is {tx[-1] - tx[0]:.1f} min long (need {cfg.min_window_min:.1f})"
+            )
+        else:
+            slope, _, r2 = linreg(tx, ty)
+            info.update(slope=slope, r2=r2, window_min=tx[-1] - tx[0])
+            if -slope < cfg.sys_min_decline_kb_min:
+                info["reason"] = (
+                    f"free memory changes by {-slope:+.0f} KB/min "
+                    f"(needs to fall by at least {cfg.sys_min_decline_kb_min:.0f})"
+                )
+            elif r2 < 0.7:
+                info["reason"] = f"the fall is not steady enough (R2 {r2:.2f}, need 0.70)"
+            else:
+                info["ok"] = True
+        if info["ok"]:
+            good.append(info)
+        first_try = first_try or info
+    if good:
+        best = max(g["r2"] for g in good)
+        return next(g for g in good if g["r2"] >= best - 0.02)  # widest first
+    return first_try
+
+
+def explain_forecast(rows: List[Dict], cfg: Optional[Thresholds] = None) -> str:
+    """Plain-text reason why the exhaustion forecast did or did not appear."""
+    cfg = cfg or Thresholds()
+    procs = group_by_process([r for r in rows if r.get("type") not in ("frame", "request")])
+    xs, free, total = _free_series(procs)
+    lines = ["Exhaustion forecast check", "-" * 25]
+    if not xs:
+        lines.append("No rows have both sys_free_kb and sys_total_kb, so no forecast is possible.")
+        lines.append("The agent must send both fields (it does when run without errors).")
+        return "\n".join(lines) + "\n"
+    lines.append(
+        f"{len(xs)} free-memory samples over {xs[-1] - xs[0]:.1f} min; "
+        f"free went from {fmt_kb(free[0])} to {fmt_kb(free[-1])} of {fmt_kb(total)}."
+    )
+    if len(xs) < cfg.min_samples:
+        lines.append(f"Too few samples: need at least {cfg.min_samples}.")
+        return "\n".join(lines) + "\n"
+    seen = []
+    for frac in FORECAST_WINDOWS:
+        tx, ty = _tail(xs, free, frac)
+        if len(tx) >= 2 and tx[-1] > tx[0]:
+            slope, _, r2 = linreg(tx, ty)
+            seen.append(
+                f"  last {int(frac * 100)}% of the run: {len(tx)} samples, {tx[-1] - tx[0]:.1f} min, "
+                f"slope {slope:+.0f} KB/min, R2 {r2:.2f}"
+            )
+        else:
+            seen.append(f"  last {int(frac * 100)}% of the run: too few samples")
+    lines += seen
+    fc = forecast_fit(xs, free, cfg)
+    if fc and fc["ok"]:
+        lines.append(f"Result: a forecast is produced (window: last {int(fc['frac'] * 100)}%).")
+    else:
+        lines.append(f"Result: no forecast. Widest window: {fc['reason']}.")
+        lines.append(
+            "Needed: at least "
+            f"{cfg.min_window_min:.0f} min of data, a fall of {cfg.sys_min_decline_kb_min:.0f}+ KB/min "
+            "and R2 >= 0.70 in at least one of the windows above. If the leak was stopped "
+            "before the end of the run, free memory is flat at the end and no forecast is correct."
+        )
+    return "\n".join(lines) + "\n"
+
+
 def detect_system(procs: List[Proc], leaking: Dict[str, Dict], cfg: Thresholds) -> List[Finding]:
     by_ts: Dict[float, Tuple[float, float]] = {}
     for p in procs:
@@ -472,45 +610,45 @@ def detect_system(procs: List[Proc], leaking: Dict[str, Dict], cfg: Thresholds) 
             )
         )
 
-    tx, ty = _tail(xs, free, cfg.tail_frac)
-    if len(tx) >= 4 and tx[-1] - tx[0] >= cfg.min_window_min:
-        slope, _, r2 = linreg(tx, ty)
-        if -slope >= cfg.sys_min_decline_kb_min and r2 >= 0.7:
-            minutes = free_now / -slope
-            if minutes < cfg.tte_critical_min:
-                sev = "critical"
-            elif minutes < cfg.tte_warning_min:
-                sev = "warning"
-            else:
-                sev = "info"
-            culprits = sorted(leaking.items(), key=lambda kv: -kv[1]["slope_kb_min"])[:3]
-            detail = (
-                f"Free memory is falling by about {fmt_kb(-slope)}/min (now {fmt_kb(free_now)}). "
-                f"At this rate memory runs out in {fmt_minutes(minutes)}."
+    fc = forecast_fit(xs, free, cfg)
+    if fc and fc["ok"]:
+        slope, r2 = fc["slope"], fc["r2"]
+        minutes = free_now / -slope
+        if minutes < cfg.tte_critical_min:
+            sev = "critical"
+        elif minutes < cfg.tte_warning_min:
+            sev = "warning"
+        else:
+            sev = "info"
+        culprits = sorted(leaking.items(), key=lambda kv: -kv[1]["slope_kb_min"])[:3]
+        detail = (
+            f"Free memory is falling by about {fmt_kb(-slope)}/min (now {fmt_kb(free_now)}). "
+            f"At this rate memory runs out in {fmt_minutes(minutes)}."
+        )
+        if culprits:
+            detail += " Biggest growers: " + ", ".join(
+                f"{n} (+{fmt_kb(s['slope_kb_min'])}/min)" for n, s in culprits
+            ) + "."
+        out.append(
+            Finding(
+                sev,
+                "exhaustion_forecast",
+                "system",
+                f"Memory exhaustion forecast: {fmt_minutes(minutes)}",
+                detail,
+                "Fix or contain the growing processes first. Add a supervisor that "
+                "restarts non-critical services (or your platform's high-availability "
+                "tooling, if your image includes it) well before free memory reaches "
+                "zero, and alert at a fixed time-to-exhaustion rather than a fixed "
+                "percentage.",
+                {
+                    "decline_kb_per_min": round(-slope, 1),
+                    "minutes_to_exhaustion": round(minutes, 1),
+                    "r2": round(r2, 3),
+                    "window_frac": fc["frac"],
+                },
             )
-            if culprits:
-                detail += " Biggest growers: " + ", ".join(
-                    f"{n} (+{fmt_kb(s['slope_kb_min'])}/min)" for n, s in culprits
-                ) + "."
-            out.append(
-                Finding(
-                    sev,
-                    "exhaustion_forecast",
-                    "system",
-                    f"Memory exhaustion forecast: {fmt_minutes(minutes)}",
-                    detail,
-                    "Fix or contain the growing processes first. Add a supervisor that "
-                    "restarts non-critical services (or your platform's high-availability "
-                    "tooling, if your image includes it) well before free memory reaches "
-                    "zero, and alert at a fixed time-to-exhaustion rather than a fixed "
-                    "percentage.",
-                    {
-                        "decline_kb_per_min": round(-slope, 1),
-                        "minutes_to_exhaustion": round(minutes, 1),
-                        "r2": round(r2, 3),
-                    },
-                )
-            )
+        )
     return out
 
 
@@ -519,8 +657,19 @@ def detect_system(procs: List[Proc], leaking: Dict[str, Dict], cfg: Thresholds) 
 # --------------------------------------------------------------------------
 
 
-def analyze(rows: List[Dict], cfg: Optional[Thresholds] = None) -> Report:
+def analyze(
+    rows: List[Dict],
+    cfg: Optional[Thresholds] = None,
+    profile: str = "auto",
+    llm_profile=None,
+) -> Report:
+    """Analyze memory rows and, if present, frame rows (vision profile) and
+    request rows (llm profile). profile: auto, vision or llm; auto picks by row type.
+    llm_profile: an LlmProfile with custom budgets (the CLI uses it for --ttft-budget-ms)."""
     cfg = cfg or Thresholds()
+    frames = [r for r in rows if r.get("type") == "frame"]
+    requests = [r for r in rows if r.get("type") == "request"]
+    rows = [r for r in rows if r.get("type") not in ("frame", "request")]
     procs = group_by_process(rows)
     findings: List[Finding] = []
     leaking: Dict[str, Dict] = {}
@@ -555,9 +704,29 @@ def analyze(rows: List[Dict], cfg: Optional[Thresholds] = None) -> Report:
 
     findings.extend(detect_no_limit(procs, leaking, cfg))
     findings.extend(detect_system(procs, leaking, cfg))
+    latency: List[Dict] = []
+    if frames:
+        from .latency import analyze_frames  # imported here: latency.py imports this module
+        from .profiles import get_profile
+
+        vp = get_profile("vision" if profile == "auto" else profile)
+        if not hasattr(vp, "stage_advice"):
+            raise ValueError(f"profile '{profile}' does not apply to frame (vision) data")
+        lat_findings, latency = analyze_frames(frames, vp, set(leaking))
+        findings.extend(lat_findings)
+    llm_summary: List[Dict] = []
+    if requests:
+        from .llm import analyze_requests
+        from .profiles import get_profile as _gp
+
+        lp = llm_profile or _gp("llm" if profile == "auto" else profile)
+        if not hasattr(lp, "ttft_budget_ms"):
+            raise ValueError(f"profile '{profile}' does not apply to request (llm) data")
+        llm_findings, llm_summary = analyze_requests(requests, lp, set(leaking))
+        findings.extend(llm_findings)
     findings.sort(key=lambda f: (SEVERITY_ORDER[f.severity], f.process))
 
-    ts = [r["ts"] for r in rows]
+    ts = [r["ts"] for r in (rows or frames or requests)]
     sys_total = next((r["sys_total_kb"] for r in reversed(rows) if r.get("sys_total_kb")), None)
     sys_free = next((r["sys_free_kb"] for r in reversed(rows) if r.get("sys_free_kb") is not None), None)
     summary = {
@@ -567,6 +736,10 @@ def analyze(rows: List[Dict], cfg: Optional[Thresholds] = None) -> Report:
         "sys_total_kb": sys_total,
         "sys_free_kb": sys_free,
         "process_table": proc_summaries,
+        "frames": len(frames),
+        "latency": latency,
+        "requests": len(requests),
+        "llm": llm_summary,
     }
     return Report(findings, summary)
 
@@ -581,17 +754,23 @@ _RESET = "\033[0m"
 
 def format_report(report: Report, color: bool = False) -> str:
     s = report.summary
-    lines = ["QNX Memory Advisor report", "=" * 25]
-    lines.append(
-        f"{s['samples']} samples from {s['processes']} processes over {s['duration_min']} min"
-    )
+    lines = ["plumbedge report", "=" * 16]
+    if s["samples"]:
+        lines.append(
+            f"{s['samples']} samples from {s['processes']} processes over {s['duration_min']} min"
+        )
+    if s.get("frames"):
+        lines.append(f"{s['frames']} frames with latency data")
+    if s.get("requests"):
+        lines.append(f"{s['requests']} LLM requests")
     if s["sys_total_kb"] and s["sys_free_kb"] is not None:
         pct = 100.0 * s["sys_free_kb"] / s["sys_total_kb"]
         lines.append(
             f"System: {fmt_kb(s['sys_total_kb'])} total, {fmt_kb(s['sys_free_kb'])} free ({pct:.1f}%)"
         )
-    lines += ["", "Processes", "-" * 9]
-    lines.append(f"{'name':<18}{'pid':>6}{'memory':>12}{'trend':>14}{'limit':>12}")
+    if s["process_table"]:
+        lines += ["", "Processes", "-" * 9]
+        lines.append(f"{'name':<18}{'pid':>6}{'memory':>12}{'trend':>14}{'limit':>12}")
     exited = 0
     for r in s["process_table"]:
         if not r.get("active", True) and not r["leak"]:
@@ -607,6 +786,40 @@ def format_report(report: Report, color: bool = False) -> str:
         )
     if exited:
         lines.append(f"({exited} process(es) that exited during the run are not listed)")
+    lat = [x for x in s.get("latency", []) if not x.get("too_few")]
+    if lat:
+        lines += ["", "Latency", "-" * 7]
+        lines.append(
+            f"{'name':<18}{'frames':>8}{'budget':>9}{'p50':>8}{'p95':>8}{'p99':>8}"
+            f"{'late':>7}{'drops':>7}{'wait p95':>10}"
+        )
+        for x in lat:
+            wait = "n/a" if x["waiting_pct"] is None else f"{x['waiting_pct']:.0f}%"
+            lines.append(
+                f"{x['name']:<18}{x['frames']:>8}{x['deadline_ms']:>7.1f}ms{x['p50_ms']:>6.1f}ms"
+                f"{x['p95_ms']:>6.1f}ms{x['p99_ms']:>6.1f}ms{100 * x['miss_rate']:>6.0f}%"
+                f"{x['dropped']:>7}{wait:>9}"
+            )
+        lines.append("(late = share of frames over budget; wait p95 = time spent "
+                     "waiting for the CPU, 95th percentile frame)")
+    llm = [x for x in s.get("llm", []) if not x.get("too_few")]
+    if llm:
+        lines += ["", "LLM requests", "-" * 12]
+        lines.append(
+            f"{'name':<18}{'requests':>9}{'ttft p50':>10}{'ttft p95':>10}{'tok/s':>8}{'kv cache':>11}"
+        )
+        for x in llm:
+            kv = "n/a" if x["kv_end_kb"] is None else fmt_kb(x["kv_end_kb"])
+            lines.append(
+                f"{x['name']:<18}{x['requests']:>9}{x['ttft_p50_ms']:>8.0f}ms{x['ttft_p95_ms']:>8.0f}ms"
+                f"{x['tps_median']:>8.1f}{kv:>11}"
+            )
+    for x in s.get("llm", []):
+        if x.get("too_few"):
+            lines.append(f"({x['name']}: only {x['requests']} requests, too few to judge)")
+    for x in s.get("latency", []):
+        if x.get("too_few"):
+            lines.append(f"({x['name']}: only {x['frames']} frames, too few to judge latency)")
     counts = {k: sum(1 for f in report.findings if f.severity == k) for k in SEVERITY_ORDER}
     lines += [
         "",
