@@ -662,6 +662,7 @@ def analyze(
     cfg: Optional[Thresholds] = None,
     profile: str = "auto",
     llm_profile=None,
+    baseline: Optional[Dict] = None,
 ) -> Report:
     """Analyze memory rows and, if present, frame rows (vision profile) and
     request rows (llm profile). profile: auto, vision or llm; auto picks by row type.
@@ -724,6 +725,9 @@ def analyze(
             raise ValueError(f"profile '{profile}' does not apply to request (llm) data")
         llm_findings, llm_summary = analyze_requests(requests, lp, set(leaking))
         findings.extend(llm_findings)
+    if baseline:
+        from .baseline import detect_anomalies  # imported here: baseline.py imports this module
+        findings.extend(detect_anomalies(rows, baseline))
     findings.sort(key=lambda f: (SEVERITY_ORDER[f.severity], f.process))
 
     ts = [r["ts"] for r in (rows or frames or requests)]

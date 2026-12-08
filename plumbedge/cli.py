@@ -86,7 +86,16 @@ def _cmd_analyze(args) -> int:
         if args.min_tps is not None:
             changes["min_tps"] = args.min_tps
         llm_profile = dataclasses.replace(LLM, **changes)
-    report = analyze(rows, cfg, args.profile, llm_profile=llm_profile)
+    baseline = None
+    if args.baseline:
+        from .baseline import load_baseline
+
+        try:
+            baseline = load_baseline(args.baseline)
+        except (OSError, ValueError) as e:
+            print(f"cannot read baseline '{args.baseline}': {e}", file=sys.stderr)
+            return 2
+    report = analyze(rows, cfg, args.profile, llm_profile=llm_profile, baseline=baseline)
     if args.json:
         print(json.dumps(report.to_dict(), indent=2))
     else:
@@ -153,6 +162,29 @@ def _cmd_listen(args) -> int:
     finally:
         srv.close()
     print(f"received {lines} lines", file=sys.stderr)
+    return 0
+
+
+def _cmd_baseline(args) -> int:
+    """Record normal behaviour from a healthy run, for later anomaly detection."""
+    from .baseline import build_baseline, save_baseline
+
+    rows, bad = [], 0
+    for path in args.file:
+        r, b = load_samples(path)
+        rows += r
+        bad += b
+    if bad:
+        print(f"warning: skipped {bad} malformed lines", file=sys.stderr)
+    mem = [r for r in rows if r.get("type") not in ("frame", "request")]
+    if len(mem) < 12:
+        print("need memory samples from a healthy run to build a baseline", file=sys.stderr)
+        return 2
+    ignore = {n.strip() for n in args.ignore.split(",") if n.strip()}
+    base = build_baseline(rows, ignore)
+    save_baseline(base, args.out)
+    print(f"baseline of {len(base['processes'])} processes from {base['samples']} "
+          f"samples written to {args.out}", file=sys.stderr)
     return 0
 
 
@@ -245,6 +277,7 @@ def build_parser() -> argparse.ArgumentParser:
     a.add_argument("--ctx", type=int, default=2048, help="context length for --model")
     a.add_argument("--headroom-pct", type=float, default=10)
     a.add_argument("--infer-name", help="regex that identifies the inference process")
+    a.add_argument("--baseline", help="baseline.json from the 'baseline' command; adds anomaly findings")
     a.set_defaults(func=_cmd_analyze)
 
     l = sub.add_parser("listen", help="receive samples from the QNX agent over TCP")
@@ -274,6 +307,13 @@ def build_parser() -> argparse.ArgumentParser:
 
     b = sub.add_parser("boards", help="list built-in hardware profiles")
     b.set_defaults(func=_cmd_boards)
+
+    bl = sub.add_parser("baseline", help="record normal behaviour from a healthy run")
+    bl.add_argument("file", nargs="+", help="JSON-lines file(s) from a healthy run")
+    bl.add_argument("--out", default="baseline.json")
+    bl.add_argument("--ignore", default="",
+                    help="comma-separated process names to exclude, e.g. ssh helpers")
+    bl.set_defaults(func=_cmd_baseline)
     return p
 
 
