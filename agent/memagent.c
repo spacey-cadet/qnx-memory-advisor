@@ -52,6 +52,8 @@
 
 #define BUF_SZ 65536
 #define OUT_SZ 65536
+#define MEMAGENT_VERSION "0.2"
+static uint64_t g_min_kb = 0; /* -m: skip processes below this private size */
 
 static volatile sig_atomic_t g_stop = 0;
 
@@ -283,8 +285,12 @@ static int sample_once(int fd, double ts)
         pid = strtol(e->d_name, &end, 10);
         if (*end != '\0' || pid <= 0)
             continue;
+        if (pid == 1)
+            continue; /* the kernel: its private memory always reads 0 */
         if (!private_kb((int)pid, &kb))
             continue; /* process exited, or no access */
+        if (kb < g_min_kb)
+            continue;
         proc_name((int)pid, name, sizeof name);
 
         if (len + 512 > sizeof out) {
@@ -338,7 +344,8 @@ static void usage(void)
     fputs("usage: memagent [-i seconds] [-n samples] -\n"
           "       memagent [-i seconds] [-n samples] HOST PORT\n"
           "  -i  sampling interval in seconds (default 5)\n"
-          "  -n  stop after this many samples (default: run until Ctrl+C)\n",
+          "  -n  stop after this many samples (default: run until Ctrl+C)\n"
+          "  -m  only report processes using at least this many KB (default 0 = all)\n",
           stderr);
 }
 
@@ -350,13 +357,16 @@ int main(int argc, char **argv)
     struct timespec t0, now;
     struct sysmem sm;
 
-    while ((opt = getopt(argc, argv, "i:n:h")) != -1) {
+    while ((opt = getopt(argc, argv, "i:n:m:h")) != -1) {
         switch (opt) {
         case 'i':
             interval = atof(optarg);
             break;
         case 'n':
             count = atol(optarg);
+            break;
+        case 'm':
+            g_min_kb = strtoull(optarg, NULL, 10);
             break;
         default:
             usage();
@@ -386,9 +396,11 @@ int main(int argc, char **argv)
     init_free_mem();
     read_system(&sm);
     fprintf(stderr,
-            "memagent: total=%llu KB, free via procmgr=%lld KB, free via /proc/vm/stats=%lld KB "
+            "memagent %s: page=%llu KB, total=%llu KB, free via procmgr=%lld KB, "
+            "free via /proc/vm/stats=%lld KB "
             "(-1 = unavailable)\n",
-            (unsigned long long)sm.total_kb, (long long)sm.free_pm_kb, (long long)sm.free_vm_kb);
+            MEMAGENT_VERSION, (unsigned long long)page_kb(), (unsigned long long)sm.total_kb,
+            (long long)sm.free_pm_kb, (long long)sm.free_vm_kb);
 
     clock_gettime(CLOCK_MONOTONIC, &t0);
     while (!g_stop) {

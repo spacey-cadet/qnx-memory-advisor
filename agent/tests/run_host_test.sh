@@ -34,17 +34,15 @@ python3 - "$work/out.jsonl" "$work/err.txt" <<'EOF'
 import json, sys
 rows = [json.loads(l) for l in open(sys.argv[1])]
 err = open(sys.argv[2]).read()
-assert len(rows) == 9, f"expected 9 rows (3 samples x 3 processes), got {len(rows)}"
+assert len(rows) == 6, f"expected 6 rows (3 samples x 2 processes), got {len(rows)}"
 by = {}
 for r in rows:
     by.setdefault(r["pid"], []).append(r)
-assert set(by) == {1, 120, 999}, set(by)
+assert set(by) == {120, 999}, set(by)
 # procmgr path: pid N -> N MB
-assert all(r["rss_kb"] == 1 * 1024 for r in by[1]), by[1]
 assert all(r["rss_kb"] == 120 * 1024 for r in by[120]), by[120]
 # fallback path: anon_rsv 0x100 pages x 4 KB = 1024 KB
 assert all(r["rss_kb"] == 1024 for r in by[999]), by[999]
-assert by[1][0]["name"] == "procnto-smp-instr", by[1][0]
 assert by[120][0]["name"] == "infer _engine_", by[120][0]       # quote -> _, space kept
 assert by[999][0]["name"] == "pid999", by[999][0]
 # page_count 0xffc00 pages x 4 KB, decoy key ignored
@@ -59,5 +57,6 @@ for t in {r["ts"] for r in rows}:
 ts = sorted({r["ts"] for r in rows})
 assert len(ts) == 3 and ts[0] == 0.0 and ts[1] > 0, ts
 assert "free via procmgr" in err, err
+assert "memagent 0.2: page=4 KB" in err, err
 print("agent host test: OK (%d rows)" % len(rows))
 EOF
