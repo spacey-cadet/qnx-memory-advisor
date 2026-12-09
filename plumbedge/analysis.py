@@ -230,6 +230,16 @@ def _edge_mean(ys: List[float], first: bool, k: int = 5) -> float:
     return sum(chunk) / len(chunk)
 
 
+def _despike(ys: List[float]) -> List[float]:
+    """3-point running median: removes one-sample spikes, keeps real trends."""
+    if len(ys) < 3:
+        return list(ys)
+    out = list(ys)
+    for i in range(1, len(ys) - 1):
+        out[i] = statistics.median(ys[i - 1 : i + 2])
+    return out
+
+
 # --------------------------------------------------------------------------
 # per-process trend statistics
 # --------------------------------------------------------------------------
@@ -239,6 +249,7 @@ def growth_stats(p: Proc, cfg: Thresholds) -> Optional[Dict]:
     """Trend of heap use (or rss when heap is not reported) over the tail window."""
     key = "heap_used_kb" if p.rows[0].get("heap_used_kb") is not None else "rss_kb"
     xs, ys = p.values(key)
+    ys = _despike(ys)
     if len(xs) < cfg.min_samples:
         return None
     tx, ty = _tail(xs, ys, cfg.tail_frac)
