@@ -63,3 +63,4 @@
 {"type":"request","ts":232.855,"pid":2994197,"name":"llm_sim","req":62,"prompt_tokens":121,"output_tokens":48,"ttft_ms":248.039,"decode_ms":2828.510,"total_ms":3076.549,"tps":16.617,"kv_kb":16280}
 {"type":"request","ts":236.433,"pid":2994197,"name":"llm_sim","req":63,"prompt_tokens":191,"output_tokens":48,"ttft_ms":389.849,"decode_ms":2826.777,"total_ms":3216.626,"tps":16.627,"kv_kb":21060}
 {"type":"request","ts":240.150,"pid":2994197,"name":"llm_sim","req":64,"prompt_tokens":206,"output_tokens":48,"ttft_ms":422.028,"decode_ms":2826.752,"total_ms":3248.779,"tps":16.627,"kv_kb":26140}
+{"type":"request","ts":243.904,"pid":2994197,"name":"llm_sim","req":65,"prompt_tokens":241,"output_tokens":48,"ttft_ms":484.761,"decode_ms":1385.989,"total_ms":1870.750,"tps":33.911,"kv_kb":5780}

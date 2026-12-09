@@ -1,43 +1,42 @@
 plumbedge report
 ================
-1100 samples from 22 processes over 4.1 min
-65 LLM requests
-System: 1023.5 MB total, 851.4 MB free (83.2%)
+42 samples from 21 processes over 0.1 min
+66 LLM requests
+System: 1023.5 MB total, 859.1 MB free (83.9%)
 
 Processes
 ---------
 name                 pid      memory         trend       limit
-procnto-smp-instr      1        0 KB      0 KB/min        none
-slogger2           16387      696 KB      0 KB/min        none
-pci-server         28676      2.0 MB      0 KB/min        none
-devc-ser8250       49157      684 KB      0 KB/min        none
-ksh                57351      680 KB      0 KB/min        none
-fsevmgr            61446      800 KB      0 KB/min        none
-devb-eide          65544      3.8 MB      0 KB/min        none
-random            131081      2.2 MB      0 KB/min        none
-pipe              143370      1.1 MB      0 KB/min        none
-devc-pty          155659      684 KB      0 KB/min        none
-dumper            159756      444 KB      0 KB/min        none
-io-sock           163853     23.0 MB      0 KB/min        none
-dhcpcd            225297      908 KB      0 KB/min        none
-sshd              249870      1.5 MB      0 KB/min        none
-qconn             253967     1008 KB      0 KB/min        none
-mqueue            258064      204 KB      0 KB/min        none
-io-usb-otg        282643      1.7 MB      0 KB/min        none
-llm_sim           2994197      6.3 MB   -263 KB/min        none
-sshd-session      3010562      1.5 MB      0 KB/min        none
-sshd-session      3018770      1.7 MB      0 KB/min        none
-sh                3018772      680 KB      0 KB/min        none
-memagent          3022870      840 KB      0 KB/min        none
+procnto-smp-instr      1        0 KB           n/a        none
+slogger2           16387      696 KB           n/a        none
+pci-server         28676      2.0 MB           n/a        none
+devc-ser8250       49157      684 KB           n/a        none
+ksh                57351      680 KB           n/a        none
+fsevmgr            61446      800 KB           n/a        none
+devb-eide          65544      3.8 MB           n/a        none
+random            131081      2.2 MB           n/a        none
+pipe              143370      1.1 MB           n/a        none
+devc-pty          155659      684 KB           n/a        none
+dumper            159756      444 KB           n/a        none
+io-sock           163853     23.0 MB           n/a        none
+dhcpcd            225297      908 KB           n/a        none
+sshd              249870      1.5 MB           n/a        none
+qconn             253967     1008 KB           n/a        none
+mqueue            258064      204 KB           n/a        none
+io-usb-otg        282643      1.7 MB           n/a        none
+sshd-session      3121154      1.5 MB           n/a        none
+sshd-session      3129362      1.7 MB           n/a        none
+sh                3129364      680 KB           n/a        none
+memagent          3133461      840 KB           n/a        none
 
 LLM requests
 ------------
 name               requests  ttft p50  ttft p95   tok/s   kv cache
-llm_sim                  65     438ms     576ms    16.6    25.5 MB
+llm_sim                  66     442ms     576ms    16.6     5.6 MB
 
 Findings: 0 critical, 0 warning, 1 info
 ---------
 
 [INFO] system: Processes without a memory limit
-  What: 22 process(es) have no limit configured (devb-eide, devc-pty, devc-ser8250, dhcpcd, dumper, fsevmgr, and 15 more), which is fine while they are healthy.
+  What: 21 process(es) have no limit configured (devb-eide, devc-pty, devc-ser8250, dhcpcd, dumper, fsevmgr, and 14 more), which is fine while they are healthy.
   Fix:  Consider limits for services that are not safety-critical, so one bug cannot exhaust memory for everything else.
