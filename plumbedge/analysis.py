@@ -433,7 +433,10 @@ def detect_spikes(p: Proc, cfg: Thresholds) -> Optional[Finding]:
 def detect_no_limit(procs: List[Proc], leaking: Dict[str, Dict], cfg: Thresholds) -> List[Finding]:
     out: List[Finding] = []
     quiet: List[str] = []
+    last_ts = max((p.last["ts"] for p in procs), default=0.0)
     for p in procs:
+        if p.last["ts"] < last_ts:
+            continue  # exited during the run; do not judge its last sample
         if p.last.get("limit_kb") is not None:
             continue
         total = p.last.get("sys_total_kb")

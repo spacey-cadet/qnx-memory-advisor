@@ -177,8 +177,8 @@ def _cmd_baseline(args) -> int:
     if bad:
         print(f"warning: skipped {bad} malformed lines", file=sys.stderr)
     mem = [r for r in rows if r.get("type") not in ("frame", "request")]
-    if len(mem) < 12:
-        print("need memory samples from a healthy run to build a baseline", file=sys.stderr)
+    if len({r["ts"] for r in mem}) < 12:
+        print("need at least 12 samples (about 1 minute) from a healthy run", file=sys.stderr)
         return 2
     ignore = {n.strip() for n in args.ignore.split(",") if n.strip()}
     base = build_baseline(rows, ignore)
