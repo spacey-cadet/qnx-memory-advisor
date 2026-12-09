@@ -1,0 +1,86 @@
+{
+  "processes": {
+    "devb-eide": {
+      "max_kb": 3892.0,
+      "median_kb": 3888.0,
+      "samples": 32
+    },
+    "devc-pty": {
+      "max_kb": 684.0,
+      "median_kb": 684.0,
+      "samples": 32
+    },
+    "devc-ser8250": {
+      "max_kb": 684.0,
+      "median_kb": 684.0,
+      "samples": 32
+    },
+    "dhcpcd": {
+      "max_kb": 908.0,
+      "median_kb": 908.0,
+      "samples": 32
+    },
+    "dumper": {
+      "max_kb": 444.0,
+      "median_kb": 444.0,
+      "samples": 32
+    },
+    "fsevmgr": {
+      "max_kb": 800.0,
+      "median_kb": 800.0,
+      "samples": 32
+    },
+    "io-sock": {
+      "max_kb": 23572.0,
+      "median_kb": 23572.0,
+      "samples": 32
+    },
+    "io-usb-otg": {
+      "max_kb": 1736.0,
+      "median_kb": 1736.0,
+      "samples": 32
+    },
+    "llm_sim": {
+      "max_kb": 30144.0,
+      "median_kb": 14924.0,
+      "samples": 31
+    },
+    "mqueue": {
+      "max_kb": 204.0,
+      "median_kb": 204.0,
+      "samples": 32
+    },
+    "pci-server": {
+      "max_kb": 2048.0,
+      "median_kb": 2048.0,
+      "samples": 32
+    },
+    "pipe": {
+      "max_kb": 1116.0,
+      "median_kb": 1116.0,
+      "samples": 32
+    },
+    "qconn": {
+      "max_kb": 1008.0,
+      "median_kb": 1008.0,
+      "samples": 32
+    },
+    "random": {
+      "max_kb": 2208.0,
+      "median_kb": 2208.0,
+      "samples": 32
+    },
+    "slogger2": {
+      "max_kb": 696.0,
+      "median_kb": 696.0,
+      "samples": 32
+    },
+    "sshd": {
+      "max_kb": 1520.0,
+      "median_kb": 1520.0,
+      "samples": 32
+    }
+  },
+  "samples": 32,
+  "version": 1
+}
